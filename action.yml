@@ -1,0 +1,68 @@
+name: 'BCOS v2 Verification'
+description: 'Run BCOS v2 (Beacon Certified Open Source) verification on your repository and post results as a PR comment.'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  tier:
+    description: 'Certification tier to evaluate: L0, L1, or L2'
+    required: false
+    default: 'L1'
+  reviewer:
+    description: 'Human reviewer name/handle (required for L2 tier)'
+    required: false
+    default: ''
+  node-url:
+    description: 'RustChain node URL for attestation anchoring'
+    required: false
+    default: 'https://rustchain.org'
+  github-token:
+    description: 'GitHub token for posting PR comments'
+    required: false
+    default: ${{ github.token }}
+  bcos-version:
+    description: 'BCOS engine version to use'
+    required: false
+    default: 'main'
+
+outputs:
+  trust_score:
+    description: 'Trust score (0-100)'
+    value: ${{ steps.bcos.outputs.trust_score }}
+  cert_id:
+    description: 'Certificate ID'
+    value: ${{ steps.bcos.outputs.cert_id }}
+  tier_met:
+    description: 'Whether the claimed tier threshold was met (true/false)'
+    value: ${{ steps.bcos.outputs.tier_met }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Checkout BCOS Engine
+      uses: actions/checkout@v4
+      with:
+        repository: Scottcjn/Rustchain
+        ref: ${{ inputs.bcos-version }}
+        path: .bcos-engine
+        token: ${{ inputs.github-token }}
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.11'
+
+    - name: Run BCOS Verification
+      id: bcos
+      shell: bash
+      env:
+        BCOS_TIER: ${{ inputs.tier }}
+        BCOS_REVIEWER: ${{ inputs.reviewer }}
+        BCOS_NODE_URL: ${{ inputs.node-url }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+      run: |
+        chmod +x ${{ github.action_path }}/entrypoint.sh
+        bash ${{ github.action_path }}/entrypoint.sh
