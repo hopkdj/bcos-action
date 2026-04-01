@@ -1,0 +1,127 @@
+name: 'BCOS v2 Scan'
+description: 'Run BCOS v2 certification scan on your repository'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  tier:
+    description: 'Target tier: L0, L1, or L2'
+    required: false
+    default: 'L0'
+  reviewer:
+    description: 'Reviewer name for L2 attestation'
+    required: false
+    default: ''
+  node-url:
+    description: 'RustChain node URL for anchoring'
+    required: false
+    default: 'https://rustchain.org'
+  path:
+    description: 'Path to scan (default: repo root)'
+    required: false
+    default: '.'
+
+outputs:
+  trust_score:
+    description: 'Trust score (0-100)'
+    value: ${{ steps.bcos.outputs.trust_score }}
+  cert_id:
+    description: 'Certificate ID (BLAKE2b hash)'
+    value: ${{ steps.bcos.outputs.cert_id }}
+  tier_met:
+    description: 'Highest tier met (L0/L1/L2)'
+    value: ${{ steps.bcos.outputs.tier_met }}
+  report:
+    description: 'Full JSON report'
+    value: ${{ steps.bcos.outputs.report }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+
+    - name: Install clawrtc
+      shell: bash
+      run: pip install clawrtc>=1.8.0
+
+    - name: Run BCOS scan
+      id: bcos
+      shell: bash
+      run: |
+        TIER="${{ inputs.tier }}"
+        REVIEWER="${{ inputs.reviewer }}"
+        NODE_URL="${{ inputs.node-url }}"
+        SCAN_PATH="${{ inputs.path }}"
+        
+        # Build command
+        CMD="bcos scan ${SCAN_PATH} --tier ${TIER} --json"
+        if [ -n "${REVIEWER}" ]; then
+          CMD="${CMD} --reviewer ${REVIEWER}"
+        fi
+        
+        echo "Running: ${CMD}"
+        RESULT=$(${CMD} 2>&1) || true
+        
+        # Parse JSON output
+        TRUST_SCORE=$(echo "${RESULT}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('score',0))" 2>/dev/null || echo "0")
+        CERT_ID=$(echo "${RESULT}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('cert_id','N/A'))" 2>/dev/null || echo "N/A")
+        TIER_MET=$(echo "${RESULT}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('tier','L0'))" 2>/dev/null || echo "L0")
+        
+        # Set outputs
+        echo "trust_score=${TRUST_SCORE}" >> $GITHUB_OUTPUT
+        echo "cert_id=${CERT_ID}" >> $GITHUB_OUTPUT
+        echo "tier_met=${TIER_MET}" >> $GITHUB_OUTPUT
+        echo "report<<EOF" >> $GITHUB_OUTPUT
+        echo "${RESULT}" >> $GITHUB_OUTPUT
+        echo "EOF" >> $GITHUB_OUTPUT
+        
+        # Output summary
+        echo "## BCOS v2 Scan Results" >> $GITHUB_STEP_SUMMARY
+        echo "| Metric | Value |" >> $GITHUB_STEP_SUMMARY
+        echo "|--------|-------|" >> $GITHUB_STEP_SUMMARY
+        echo "| Trust Score | ${TRUST_SCORE}/100 |" >> $GITHUB_STEP_SUMMARY
+        echo "| Tier Met | ${TIER_MET} |" >> $GITHUB_STEP_SUMMARY
+        echo "| Cert ID | \`${CERT_ID}\` |" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo '<details><summary>Full Report</summary>' >> $GITHUB_STEP_SUMMARY
+        echo '```json' >> $GITHUB_STEP_SUMMARY
+        echo "${RESULT}" >> $GITHUB_STEP_SUMMARY
+        echo '```' >> $GITHUB_STEP_SUMMARY
+        echo '</details>' >> $GITHUB_STEP_SUMMARY
+
+    - name: Post PR comment
+      if: github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        TRUST_SCORE="${{ steps.bcos.outputs.trust_score }}"
+        CERT_ID="${{ steps.bcos.outputs.cert_id }}"
+        TIER_MET="${{ steps.bcos.outputs.tier_met }}"
+        
+        # Determine badge color
+        if [ "${TIER_MET}" = "L2" ]; then
+          COLOR="brightgreen"
+        elif [ "${TIER_MET}" = "L1" ]; then
+          COLOR="yellow"
+        else
+          COLOR="orange"
+        fi
+        
+        COMMENT="## 🔒 BCOS v2 Certification Scan
+        
+        | Metric | Result |
+        |--------|--------|
+        | Trust Score | **${TRUST_SCORE}/100** |
+        | Tier Met | **${TIER_MET}** |
+        | Cert ID | \`${CERT_ID}\` |
+        
+        ![BCOS Badge](https://img.shields.io/badge/BCOS-${TIER_MET}_${TRUST_SCORE}-${COLOR})
+        
+        _Powered by [BCOS v2](https://rustchain.org/bcos) — Beacon Certified Open Source_"
+        
+        gh pr comment ${{ github.event.pull_request.number }} --body "${COMMENT}"
